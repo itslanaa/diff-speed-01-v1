@@ -14,10 +14,14 @@
 // are created inside run(), nothing is kept between cases, and there is
 // no clock, randomness or environment read anywhere in this file.
 //
-// Turn B (measured, local practice set): 4/4 byte-identical, ~521 ms/set
-// for this module vs ~1,463 ms/set for the reference (~2.8x), edge
-// battery 12/12. No change to the search or the rendering in this turn,
-// only this note; the numbers above are the Turn A build's.
+// Micro-opt revision (measured, local practice set, fresh process,
+// warm-up + median of 7): ~355 ms/set vs ~452 ms/set for the first
+// build (~21% faster, ~2.9x vs the reference's ~1,300 ms/set here).
+// Changes: half-size V snapshots indexed by (k+d)/2 with no fill,
+// and the renderer pushes op and line as separate entries so join()
+// does the concatenation. The search rule and the rendering are
+// unchanged; practice 4/4, edge 12/12, differential batteries re-run
+// in full before this version was submitted.
 
 const KEEP = 0;
 const DEL = 1;
@@ -142,8 +146,8 @@ export function run(input) {
   const out = [`makefun-diff/1 old=${n} new=${m} hunks=${hunks.length} deleted=${deleted} inserted=${inserted}\n`];
   const written = (op, id) => {
     const line = spell[id];
-    if (line.charCodeAt(line.length - 1) === 10) out.push(op + line);
-    else out.push(op + line + "\n%\n");
+    if (line.charCodeAt(line.length - 1) === 10) out.push(op, line);
+    else out.push(op, line, "\n%\n");
   };
   for (let hi = 0; hi < hunks.length; hi++) {
     const h = hunks[hi];
@@ -170,13 +174,19 @@ export function run(input) {
 }
 
 // Myers search of A (length n) into B (length m), returning the edit
-// script as [kind, count] runs in order. This is the reference search
+// script as [kind, count] runs in order. Same search as the reference,
 // restated on integers: for each d and each diagonal k, the furthest
 // point is one old line past the (d-1)-point on k-1 (deletion) or one
 // new line past the (d-1)-point on k+1 (insertion), whichever lies
 // further into the old text, the deletion on a tie; a move past the
 // end of either text is no candidate; no edge diagonal is pruned.
 // From the chosen point the path follows equal lines as far as it goes.
+//
+// Layout: a snapshot for distance d holds d+1 entries, one per diagonal
+// k = -d, -d+2, ..., d, at index (k+d)/2. Only those entries are ever
+// read, so no fill is needed: every entry is written, with -1 for a
+// diagonal with no path. The deletion predecessor of (d, k) is entry
+// idx-1 of the previous snapshot, the insertion predecessor entry idx.
 function myers(A, B, n, m) {
   if (n === 0 && m === 0) return [];
   // d = 0: the snake from (0, 0).
@@ -192,33 +202,32 @@ function myers(A, B, n, m) {
   let D = -1;
   for (let d = 1; d <= maxD; d++) {
     const prev = snaps[d - 1];
-    const cur = new Int32Array(2 * d + 1);
-    cur.fill(-1);
+    const cur = new Int32Array(d + 1);
     let done = false;
-    for (let k = -d; k <= d; k += 2) {
-      const idx = k + d;
-      // Predecessor on k-1 (deletion) and on k+1 (insertion), from d-1.
-      // prev is indexed by diagonal + (d-1), so k-1 sits at k+d-2
-      // and k+1 at k+d.
+    for (let idx = 0; idx <= d; idx++) {
+      const k = 2 * idx - d;
       let delPrev = -1;
       let insPrev = -1;
       let canDel = false;
       let canIns = false;
-      if (k - 1 >= -(d - 1) && k - 1 <= d - 1) {
-        const v = prev[k + d - 2];
+      if (idx > 0) {
+        const v = prev[idx - 1];
         if (v !== -1) {
           delPrev = v;
           canDel = v < n;
         }
       }
-      if (k + 1 >= -(d - 1) && k + 1 <= d - 1) {
-        const v = prev[k + d];
+      if (idx < d) {
+        const v = prev[idx];
         if (v !== -1) {
           insPrev = v;
           canIns = v - 1 - k < m;
         }
       }
-      if (!canDel && !canIns) continue;
+      if (!canDel && !canIns) {
+        cur[idx] = -1;
+        continue;
+      }
       // byDel / byIns are the reference's comparison values: the
       // deletion candidate's old position, and the insertion
       // candidate's old position; deletion wins ties.
@@ -253,19 +262,20 @@ function myers(A, B, n, m) {
   let x = n;
   while (d > 0) {
     const prev = snaps[d - 1];
+    const idx = (k + d) / 2;
     let delPrev = -1;
     let insPrev = -1;
     let canDel = false;
     let canIns = false;
-    if (k - 1 >= -(d - 1) && k - 1 <= d - 1) {
-      const v = prev[k + d - 2];
+    if (idx > 0) {
+      const v = prev[idx - 1];
       if (v !== -1) {
         delPrev = v;
         canDel = v < n;
       }
     }
-    if (k + 1 >= -(d - 1) && k + 1 <= d - 1) {
-      const v = prev[k + d];
+    if (idx < d) {
+      const v = prev[idx];
       if (v !== -1) {
         insPrev = v;
         canIns = v - 1 - k < m;
